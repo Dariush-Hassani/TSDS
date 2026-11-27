@@ -1,0 +1,51 @@
+## Production Pitfalls & V8 Traps
+
+### 1. Operating at the Head (`unshift` / `shift`) Instead of the Tail
+One of the easiest ways to silently turn an `O(1)` stack into an `O(n²)` bottleneck is pushing and popping from index `0`. Every `unshift()` or `shift()` forces V8 to shift every single element in the backing `FixedArray`.
+
+<DoDont
+  dontTitle="DON'T — O(n) per operation via head mutations"
+  doTitle="DO — O(1) tail push() / pop()"
+  dontCode={`const stack: number[] = [];
+stack.unshift(1); // shifts all items right -> O(n)
+stack.unshift(2);
+const top = stack.shift(); // shifts all items left -> O(n)`}
+  doCode={`const stack = new ArrayStack<number>();
+stack.push(1);    // direct tail write -> O(1)*
+stack.push(2);
+const top = stack.pop(); // decrement length -> O(1)`}
+  explanation="At 50,000 items, unshift/shift is hundreds of times slower than push/pop."
+/>
+
+### 2. Loitering References (Memory Leak) in Manual-Pointer Stacks
+If you optimize a stack with a pre-allocated array and a manual `top` index pointer (common in game loops or parsers), **forgetting to null out the popped slot leaks objects** until that slot is eventually overwritten.
+
+<DoDont
+  dontTitle="DON'T — Popped object stays reachable by GC"
+  doTitle="DO — Clear the slot so V8 GC can reclaim it"
+  dontCode={`pop(): T | undefined {
+  if (this.top === 0) return undefined;
+  return this.buffer[--this.top];
+  // BUG: buffer[this.top] still holds a strong reference!
+}`}
+  doCode={`pop(): T | undefined {
+  if (this.top === 0) return undefined;
+  const idx = --this.top;
+  const value = this.buffer[idx];
+  this.buffer[idx] = undefined; // releases reference for GC
+  return value;
+}`}
+  explanation="Note: Native Array.prototype.pop() handles clearing the popped slot internally in V8 — this pitfall hits custom fixed-buffer implementations."
+/>
+
+### 3. Triggering Holey Arrays (`new Array(n)` or `delete`)
+Never pre-allocate a JS stack with `new Array(1000)` or use `delete items[items.length - 1]`. Both immediately transition the array to a **HOLEY** elements kind (`HOLEY_SMI_ELEMENTS` / `HOLEY_ELEMENTS`), forcing V8 to perform extra hole checks and prototype-chain lookups whenever reading empty slots.
+
+<Callout type="tip" title="Best Practice for TypeScript Stacks">
+  Start with an empty literal <code>[]</code> so V8 keeps it <strong>PACKED</strong>, keep elements monomorphic (avoid mixing primitives and objects in hot paths), and set an explicit <code>maxCapacity</code> for user-driven stacks like Undo/Redo history.
+</Callout>
+
+### 4. Unbounded Growth in Long-Lived Frontend Sessions
+In single-page apps (Figma-like canvases, rich text editors, multi-tab dashboards), an uncapped Undo Stack holding full document snapshots can silently consume hundreds of megabytes over a 2-hour session. Always:
+- Store **inverse commands / diffs (patches)** instead of full state clones.
+- Cap the history depth (or use a bounded ring-stack that drops the oldest entry).

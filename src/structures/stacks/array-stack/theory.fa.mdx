@@ -1,0 +1,86 @@
+## پشته‌ی مبتنی بر آرایه (Array-backed Stack) چیست؟
+
+**پشته (Stack)** یک ساختمان‌داده‌ی خطی با قانون **LIFO (آخرین ورودی، اولین خروجی)** است؛ یعنی تمام عملیات درج (`push`) و حذف (`pop`) صرفاً از یک انتها به نام **Top** انجام می‌شود.
+
+در TypeScript و JavaScript، پیاده‌سازی پشته با یک آرایه‌ی پیوسته و محدود کردن عملیات به انتهای آرایه (`push` و `pop`) تقریباً همیشه سریع‌ترین انتخاب عمومی است — و در عمل به خاطر **CPU Cache Locality** و **عدم تخصیص شیء جداگانه روی Heap برای هر نود**، معمولاً بین **۳ تا ۱۰ برابر** سریع‌تر از پشته‌ی مبتنی بر لیست پیوندی عمل می‌کند.
+
+## تحلیل پیچیدگی زمانی و فضایی
+
+<table>
+  <thead>
+    <tr>
+      <th>عملیات</th>
+      <th>میانگین / سرشکن</th>
+      <th>بدترین حالت</th>
+      <th>فضا</th>
+      <th>توضیح</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>push(value)</code></td>
+      <td><code>{'O(1)*'}</code> سرشکن</td>
+      <td><code>O(n)</code></td>
+      <td><code>{'O(1)*'}</code></td>
+      <td>نوشتن مستقیم در <code>items[length]</code>؛ در صورت پر شدن ظرفیت، V8 بافر پشت‌پرده را با ضریب ~1.5x بزرگ می‌کند.</td>
+    </tr>
+    <tr>
+      <td><code>pop()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>خواندن آخرین خانه و کاهش <code>length</code> بدون جابه‌جایی هیچ عنصر دیگری.</td>
+    </tr>
+    <tr>
+      <td><code>peek()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>خواندن مستقیم از اندیس <code>items[length - 1]</code> بدون تغییر پشته.</td>
+    </tr>
+    <tr>
+      <td><code>clear()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>جایگزینی آرایه با <code>[]</code> تا Garbage Collector حافظه‌ی قبلی را آزاد کند.</td>
+    </tr>
+    <tr>
+      <td><code>toArray()</code></td>
+      <td><code>O(n)</code></td>
+      <td><code>O(n)</code></td>
+      <td><code>O(n)</code></td>
+      <td>ایجاد کپی سطحی با <code>slice()</code> برای جلوگیری از دستکاری مستقیم آرایه‌ی داخلی.</td>
+    </tr>
+  </tbody>
+</table>
+
+## پشت‌پرده‌ی V8 (V8 Internals)
+
+<Callout type="v8" title="موتور V8 پشته شما را چطور در حافظه ذخیره می‌کند؟">
+  آرایه‌ی جاوااسکریپت یک آرایه‌ی ثابت C نیست؛ بلکه یک شیء <code>JSArray</code> است که ویژگی <code>length</code> و اشاره‌گری به یک بافر پیوسته‌ی داخلی (<code>FixedArray</code> یا <code>FixedDoubleArray</code>) نگه می‌دارد.
+</Callout>
+
+### ۱. رشد هندسی ظرفیت و دلیل Amortized O(1)
+وقتی `push()` از ظرفیت فعلی بافر پشت‌پرده بیشتر شود، V8 یک بافر جدید با فرمول `NewElementsCapacity` تخصیص می‌دهد:
+
+```cpp
+// ساده‌شده از سورس V8: src/objects/js-objects.h
+capacity = old_capacity + (old_capacity >> 1) + 16; // حدود ۱.۵ برابر + ۱۶
+```
+
+چون ظرفیت به صورت **هندسی** رشد می‌کند، دفعات کپی شدن به شدت کم می‌شوند (`16 → 40 → 76 → 130 → ...`). در نتیجه سرجمع هزینه‌ی کپی برای `n` عملیات `push` متناسب با `n` است و میانگین هر عملیات **Amortized `O(1)`** باقی می‌ماند.
+
+### ۲. زنجیره‌ی یک‌طرفه‌ی Elements Kinds
+موتور V8 دقیق‌ترین نوع داده‌ای که تا به حال وارد آرایه شده را ثبت می‌کند تا کامپایلر TurboFan کد ماشین بهینه‌تر تولید کند:
+
+1. `PACKED_SMI_ELEMENTS` — اعداد صحیح کوچک ۳۱ بیتی (سریع‌ترین حالت، بدون Heap Allocation).
+2. `PACKED_DOUBLE_ELEMENTS` — اعداد اعشاری ۶۴ بیتی بدون باکسینگ در `FixedDoubleArray`.
+3. `PACKED_ELEMENTS` — اشاره‌گرهای تگ‌خورده به اشیای روی Heap (رشته‌ها، آبجکت‌ها یا ترکیب تایپ‌ها).
+
+<Callout type="warning" title="تغییر نوع در V8 برگشت‌ناپذیر است">
+  اگر حتی یک بار یک رشته یا عدد اعشاری به پشته‌ی اعداد صحیح <code>push</code> کنید، V8 نوع آرایه را به <code>PACKED_ELEMENTS</code> یا <code>PACKED_DOUBLE_ELEMENTS</code> تغییر می‌دهد. حتی پس از <code>pop()</code> کردن آن عنصر، آرایه <strong>هرگز به حالت سریع‌تر برنمی‌گردد</strong>؛ فقط ساخت آرایه‌ی جدید (کاری که متد <code>clear()</code> انجام می‌دهد) آن را ریست می‌کند.
+</Callout>
+
+### ۳. چرا روی CPUهای مدرن از Linked-List Stack سریع‌تر است؟
+هرچند پشته‌ی لینک‌لیستی در بدترین حالت هم `O(1)` است (جهش Resize ندارد)، اما هر `push()` یک شیء جدید `{ value, next }` در New Space تخصیص می‌دهد (فشار روی Scavenger GC) و نودها در حافظه پراکنده می‌شوند (**Pointer Chasing و Cache Miss**). اما در `ArrayStack` عناصر کنار هم چیده شده‌اند و CPU Prefetcher با هر Cache Line ده‌ها عنصر را هم‌زمان بارگذاری می‌کند.

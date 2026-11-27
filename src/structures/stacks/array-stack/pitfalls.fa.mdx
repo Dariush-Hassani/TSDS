@@ -1,0 +1,51 @@
+## تله‌های رایج در پروداکشن و نکات V8
+
+### ۱. کار روی ابتدای آرایه (`unshift` / `shift`) به جای انتها
+یکی از ساده‌ترین اشتباهاتی که پشته‌ی `O(1)` را بی‌سروصدا به گلوگاه `O(n²)` تبدیل می‌کند، درج و حذف از اندیس `0` است. هر `unshift()` یا `shift()` موتور V8 را مجبور می‌کند تمام عناصر `FixedArray` را یک خانه جابه‌جا کند.
+
+<DoDont
+  dontTitle="اشتباه — پیچیدگی O(n) با تغییر ابتدای آرایه"
+  doTitle="درست — پیچیدگی O(1) با push و pop روی انتها"
+  dontCode={`const stack: number[] = [];
+stack.unshift(1); // جابه‌جایی کل عناصر به راست -> O(n)
+stack.unshift(2);
+const top = stack.shift(); // جابه‌جایی کل عناصر به چپ -> O(n)`}
+  doCode={`const stack = new ArrayStack<number>();
+stack.push(1);    // نوشتن مستقیم در انتها -> O(1)*
+stack.push(2);
+const top = stack.pop(); // کاهش length -> O(1)`}
+  explanation="در مقیاس ۵۰ هزار عنصر، unshift/shift صدها برابر کندتر از push/pop عمل می‌کند."
+/>
+
+### ۲. نشت حافظه (Loitering References) در پشته‌های با پوینتر دستی
+اگر برای بهینه‌سازی، آرایه‌ای با اندازه‌ی ثابت و یک شاخص دستی `top` نگه می‌دارید، **پاک نکردن خانه‌ی خارج‌شده باعث Memory Leak می‌شود**؛ چون رفرنس آن شیء تا زمان بازنویسی مجدد آن خانه در آرایه باقی می‌ماند و GC نمی‌تواند آن را آزاد کند.
+
+<DoDont
+  dontTitle="اشتباه — شیء خارج‌شده هنوز برای GC زنده است"
+  doTitle="درست — آزاد کردن رفرنس خانه برای GC"
+  dontCode={`pop(): T | undefined {
+  if (this.top === 0) return undefined;
+  return this.buffer[--this.top];
+  // باگ: buffer[this.top] هنوز رفرنس قوی نگه می‌دارد!
+}`}
+  doCode={`pop(): T | undefined {
+  if (this.top === 0) return undefined;
+  const idx = --this.top;
+  const value = this.buffer[idx];
+  this.buffer[idx] = undefined; // آزادسازی برای V8 GC
+  return value;
+}`}
+  explanation="نکته: متد بومی Array.prototype.pop() در V8 این پاک‌سازی را خودکار انجام می‌دهد؛ این تله در پیاده‌سازی‌های دستی با بافر ثابت رخ می‌دهد."
+/>
+
+### ۳. ایجاد آرایه‌ی حفره‌دار (HOLEY) با `new Array(n)` یا `delete`
+هرگز پشته‌ی جاوااسکریپت را با `new Array(1000)` نسازید و هرگز از `delete items[i]` برای حذف استفاده نکنید. هر دو کار فوراً آرایه را به حالت **HOLEY** می‌برند و V8 را مجبور می‌کنند در هر دسترسی، وجود حفره (The Hole) و زنجیره‌ی Prototype را چک کند.
+
+<Callout type="tip" title="بهترین روش در TypeScript">
+  همیشه با آرایه‌ی خالی <code>[]</code> شروع کنید تا آرایه <strong>PACKED</strong> بماند، تایپ عناصر را در مسیرهای داغ (hot paths) همگن نگه دارید و برای پشته‌های طولانی‌مدت مثل Undo/Redo حتماً سقف ظرفیت (<code>maxCapacity</code>) بگذارید.
+</Callout>
+
+### ۴. رشد بی‌رویه‌ی حافظه در SPAهای طولانی‌مدت
+در اپ‌های تک‌صفحه‌ای (مثل ویرایشگرها، داشبوردها یا ابزارهای طراحی)، یک پشته‌ی Undo بدون محدودیت که کل اسنپ‌شات استیت را نگه می‌دارد می‌تواند ظرف چند ساعت صدها مگابایت رم مصرف کند. در پروداکشن همیشه:
+- به جای کل استیت، **دستورات معکوس (Command Pattern) یا Diff/Patch** ذخیره کنید.
+- عمق تاریخچه را محدود کنید (یا با Ring-Stack قدیمی‌ترین آیتم را حذف کنید).

@@ -1,0 +1,90 @@
+## Real-World Frontend & Engineering Examples
+
+### 1. Dual-Stack Undo / Redo Engine (Rich Editors & Canvas Apps)
+Every production editor (VS Code, Figma, Notion, Miro) relies on two stacks: an `undoStack` and a `redoStack`.
+- Executing a new command pushes it onto `undoStack` and **clears `redoStack`** (branching history).
+- **Undo** pops from `undoStack`, runs `command.undo()`, and pushes it onto `redoStack`.
+- **Redo** pops from `redoStack`, runs `command.execute()`, and pushes it back onto `undoStack`.
+
+```ts
+interface Command {
+  execute(): void;
+  undo(): void;
+}
+
+class HistoryManager {
+  private undoStack = new ArrayStack<Command>(200);
+  private redoStack = new ArrayStack<Command>(200);
+
+  dispatch(cmd: Command): void {
+    cmd.execute();
+    this.undoStack.push(cmd);
+    this.redoStack.clear(); // Invalidate forward branch
+  }
+
+  undo(): void {
+    const cmd = this.undoStack.pop();
+    if (!cmd) return;
+    cmd.undo();
+    this.redoStack.push(cmd);
+  }
+
+  redo(): void {
+    const cmd = this.redoStack.pop();
+    if (!cmd) return;
+    cmd.execute();
+    this.undoStack.push(cmd);
+  }
+}
+```
+
+### 2. Escaping `RangeError: Maximum call stack size exceeded` via Iterative DFS
+V8's native Call Stack holds roughly **10,000–15,000 stack frames** depending on frame size. When walking deeply nested ASTs, JSON payloads, or large DOM/component trees, recursive traversal can crash the tab. Replacing recursion with an explicit heap-allocated `ArrayStack` moves the stack from the tiny V8 Call Stack to the multi-gigabyte V8 Heap:
+
+```ts
+interface TreeNode {
+  id: string;
+  children: TreeNode[];
+}
+
+function collectNodeIdsIterative(root: TreeNode): string[] {
+  const result: string[] = [];
+  const stack = new ArrayStack<TreeNode>();
+  stack.push(root);
+
+  while (!stack.isEmpty()) {
+    const current = stack.pop()!;
+    result.push(current.id);
+
+    // Push right-to-left so left child is popped first (pre-order)
+    for (let i = current.children.length - 1; i >= 0; i--) {
+      stack.push(current.children[i]!);
+    }
+  }
+  return result;
+}
+```
+
+### 3. Syntax / JSX Tag & Bracket Validation
+Linters, template compilers, and IDE syntax highlighters validate nested scopes (`{}`, `[]`, `()`, `<div>...</div>`) in a single **`O(n)`** streaming pass using an `ArrayStack`:
+
+```ts
+const PAIRS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+function isBalanced(source: string): boolean {
+  const stack = new ArrayStack<string>();
+
+  for (const ch of source) {
+    if (ch === '(' || ch === '[' || ch === '{') {
+      stack.push(ch);
+    } else if (ch in PAIRS) {
+      if (stack.pop() !== PAIRS[ch]) return false;
+    }
+  }
+  return stack.isEmpty();
+}
+```
+
+<Callout type="info" title="Where Else Do You See Stacks Daily?">
+  Browser History navigation (Back/Forward stacks), React's nested Context provider value stack inside the reconciler, CSS stacking evaluation, and JavaScript's own V8 Execution Context Call Stack.
+</Callout>

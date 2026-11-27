@@ -1,0 +1,90 @@
+## مثال‌های واقعی در فرانت‌اند و مهندسی نرم‌افزار
+
+### ۱. موتور Undo / Redo با دو پشته (ویرایشگرها و ابزارهای طراحی)
+تقریباً تمام ویرایشگرهای حرفه‌ای (VS Code، Figma، Notion) از معماری دو پشته (`undoStack` و `redoStack`) استفاده می‌کنند:
+- هر دستور جدید روی `undoStack` پوش می‌شود و **`redoStack` پاک می‌شود** (شاخه‌ی جدید تاریخچه).
+- **Undo**: یک دستور از `undoStack` پاپ می‌شود، `undo()` آن اجرا می‌شود و روی `redoStack` می‌رود.
+- **Redo**: از `redoStack` پاپ می‌شود، `execute()` دوباره اجرا می‌شود و به `undoStack` برمی‌گردد.
+
+```ts
+interface Command {
+  execute(): void;
+  undo(): void;
+}
+
+class HistoryManager {
+  private undoStack = new ArrayStack<Command>(200);
+  private redoStack = new ArrayStack<Command>(200);
+
+  dispatch(cmd: Command): void {
+    cmd.execute();
+    this.undoStack.push(cmd);
+    this.redoStack.clear(); // باطل کردن شاخه‌ی Redo
+  }
+
+  undo(): void {
+    const cmd = this.undoStack.pop();
+    if (!cmd) return;
+    cmd.undo();
+    this.redoStack.push(cmd);
+  }
+
+  redo(): void {
+    const cmd = this.redoStack.pop();
+    if (!cmd) return;
+    cmd.execute();
+    this.undoStack.push(cmd);
+  }
+}
+```
+
+### ۲. فرار از `Maximum call stack size exceeded` با پیمایش غیربازگشتی
+پشته‌ی فراخوانی بومی V8 بسته به اندازه‌ی هر فریم، معمولاً حدود **۱۰ تا ۱۵ هزار فریم** بیشتر ظرفیت ندارد. وقتی روی یک AST عمیق، JSON بسیار تودرتو یا درخت DOM بزرگ پیمایش بازگشتی می‌زنید، مرورگر کرش می‌کند. با جایگزین کردن بازگشت با یک `ArrayStack` صریح، پشته از Call Stack کوچک به **Heap چند گیگابایتی V8** منتقل می‌شود:
+
+```ts
+interface TreeNode {
+  id: string;
+  children: TreeNode[];
+}
+
+function collectNodeIdsIterative(root: TreeNode): string[] {
+  const result: string[] = [];
+  const stack = new ArrayStack<TreeNode>();
+  stack.push(root);
+
+  while (!stack.isEmpty()) {
+    const current = stack.pop()!;
+    result.push(current.id);
+
+    // از راست به چپ پوش می‌کنیم تا فرزند چپ اول پاپ شود
+    for (let i = current.children.length - 1; i >= 0; i--) {
+      stack.push(current.children[i]!);
+    }
+  }
+  return result;
+}
+```
+
+### ۳. اعتبارسنجی تگ‌های JSX/HTML و پرانتزهای تودرتو
+لینترها، کامپایلرهای قالب و هایلایترهای IDE با یک پیمایش خطی **`O(n)`** و یک `ArrayStack` توازن اسکوپ‌ها (`{}`, `[]`, `()`, `<div>...</div>`) را چک می‌کنند:
+
+```ts
+const PAIRS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
+function isBalanced(source: string): boolean {
+  const stack = new ArrayStack<string>();
+
+  for (const ch of source) {
+    if (ch === '(' || ch === '[' || ch === '{') {
+      stack.push(ch);
+    } else if (ch in PAIRS) {
+      if (stack.pop() !== PAIRS[ch]) return false;
+    }
+  }
+  return stack.isEmpty();
+}
+```
+
+<Callout type="info" title="کجاهای دیگر هر روز با Stack سروکار داریم؟">
+  دکمه‌های Back/Forward مرورگر، پشته‌ی Context Providerها در Reconciler ریکت، پارسر عبارات ریاضی و البته خود Call Stack اجرای کد در موتور V8.
+</Callout>

@@ -1,0 +1,86 @@
+## What is an Array-backed Stack?
+
+A **Stack** is a linear abstract data type governed by **LIFO (Last-In, First-Out)** semantics: every insertion (`push`) and removal (`pop`) happens exclusively at one end called the **top**.
+
+In TypeScript/JavaScript, backing a Stack with a standard contiguous `Array<T>` and restricting mutations strictly to the tail (`Array.prototype.push` / `Array.prototype.pop`) is almost always the fastest general-purpose implementation — frequently outperforming a Linked-List Stack by **3x–10x** in real workloads due to **CPU cache locality** and **zero per-node HeapObject allocation**.
+
+## Complexity Analysis
+
+<table>
+  <thead>
+    <tr>
+      <th>Operation</th>
+      <th>Average / Amortized</th>
+      <th>Worst Case</th>
+      <th>Space</th>
+      <th>Why?</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>push(value)</code></td>
+      <td><code>{'O(1)*'}</code> amortized</td>
+      <td><code>O(n)</code></td>
+      <td><code>{'O(1)*'}</code></td>
+      <td>Writes directly to <code>items[length]</code>; occasionally reallocates backing buffer (~1.5x growth in V8).</td>
+    </tr>
+    <tr>
+      <td><code>pop()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>Reads last slot and decrements <code>length</code>; zero element shifting.</td>
+    </tr>
+    <tr>
+      <td><code>peek()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>Direct indexed offset read at <code>items[length - 1]</code>.</td>
+    </tr>
+    <tr>
+      <td><code>clear()</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td><code>O(1)</code></td>
+      <td>Drops reference to old array via <code>this.items = []</code> for GC reclamation.</td>
+    </tr>
+    <tr>
+      <td><code>toArray()</code></td>
+      <td><code>O(n)</code></td>
+      <td><code>O(n)</code></td>
+      <td><code>O(n)</code></td>
+      <td>Copies all elements via <code>slice()</code> to preserve encapsulation.</td>
+    </tr>
+  </tbody>
+</table>
+
+## Under the Hood in V8
+
+<Callout type="v8" title="How V8 Actually Stores Your Stack">
+  A JS <code>Array</code> is not a fixed C array — it is a <code>JSArray</code> object holding a <code>length</code> property and a pointer to a contiguous backing store (<code>FixedArray</code> or <code>FixedDoubleArray</code>).
+</Callout>
+
+### 1. Geometric Growth & Slack Capacity
+When `push()` exceeds the current backing store capacity, V8 allocates a new backing store using `NewElementsCapacity`:
+
+```cpp
+// Simplified from V8 src/objects/js-objects.h
+capacity = old_capacity + (old_capacity >> 1) + 16; // ~1.5x + 16
+```
+
+Because capacity grows geometrically, resizing happens exponentially less often (`16 → 40 → 76 → 130 → ...`). Across `n` pushes, total copy work is bounded by `O(n)`, yielding **Amortized `O(1)`** per `push()`.
+
+### 2. Elements Kinds Lattice (One-Way Transitions)
+V8 tracks the most specific type ever stored in the array so TurboFan can emit tight machine code without tag/type checks:
+
+1. `PACKED_SMI_ELEMENTS` — Unboxed 31-bit Small Integers (fastest, zero heap allocation per item).
+2. `PACKED_DOUBLE_ELEMENTS` — Unboxed IEEE-754 64-bit floats stored in a `FixedDoubleArray`.
+3. `PACKED_ELEMENTS` — Tagged pointers to arbitrary HeapObjects (strings, objects, mixed types).
+
+<Callout type="warning" title="Transitions Are Strictly Irreversible">
+  If you push a single string or float onto an integer stack, V8 promotes the backing store to <code>PACKED_ELEMENTS</code> or <code>PACKED_DOUBLE_ELEMENTS</code>. Even after you <code>pop()</code> that value back out, V8 <strong>never downgrades</strong> the array back to <code>PACKED_SMI_ELEMENTS</code> — only allocating a fresh array (like our <code>clear()</code> does) resets it.
+</Callout>
+
+### 3. Why ArrayStack Beats LinkedStack on Modern CPUs
+Even though a Linked-List Stack has strict worst-case `O(1)` `push()` (no resize spikes), every `push()` allocates a brand-new `{ value, next }` HeapObject on the V8 New Space (Scavenger GC pressure) and scatters nodes across memory (**pointer chasing / L1 cache misses**). An `ArrayStack` packs elements contiguously so the CPU prefetcher pulls dozens of stack frames in a single 64-byte cache line.
